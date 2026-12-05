@@ -1,227 +1,271 @@
-﻿using Il2Cpp;
+using System.Collections;
+using Il2Cpp;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using MelonLoader;
-using System.Collections;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 using UnityEngine.Audio;
+using UnityEngine.SceneManagement;
 
-namespace CustomMapsFramework
+namespace CustomMapsFramework;
+
+internal static class MapEnvironment
 {
-    internal static class MapEnvironment
+    private static bool _playersReady;
+    private static int _playersScene = -1;
+
+    internal static void Reset()
     {
-        private static bool _playersReady;
-        private static int _playersScene = -1;
+        _playersReady = false;
+        _playersScene = -1;
+    }
 
-        internal static void Reset()
+    internal static bool CanTick(SurvivalMechanics mechanics)
+    {
+        if (!Core.IsCustomMap || !mechanics)
         {
-            _playersReady = false;
-            _playersScene = -1;
-        }
-
-        // The native survival tick ends the round immediately when team1 is empty
-        // A scene transition temporarily has no avatars while FishNet holds spawns, so the tick waits for the first player
-        internal static bool CanTick(SurvivalMechanics mechanics)
-        {
-            if (!Core.IsCustomMap || !mechanics) return true;
-
-            int scene = mechanics.gameObject.scene.handle;
-            if (_playersScene != scene)
-            {
-                _playersScene = scene;
-                _playersReady = false;
-            }
-
-            if (_playersReady) return true;
-
-            var scenes = Il2CppFishNet.InstanceFinder.SceneManager;
-            if (scenes && scenes.IteratingQueue || GameObject.FindGameObjectsWithTag("team1").Length == 0) return false;
-
-            _playersReady = true;
             return true;
         }
 
-        internal static IEnumerable<T> Components<T>(Scene scene) where T : Component =>
-            scene.IsValid() && scene.isLoaded ? scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<T>(true)) : Array.Empty<T>();
-
-        internal static IEnumerator LoadMusic(MapInfo map)
+        int scene = mechanics.gameObject.scene.handle;
+        if (_playersScene != scene)
         {
-            string path = Path.Combine(map.AssetsPath, "music");
-            if (File.Exists(path))
-            {
-                LoadMusicBundle(map, path);
-            }
-            else if (Directory.Exists(path))
-            {
-                yield return LoadMusicFolder(map, path);
-            }
+            _playersScene = scene;
+            _playersReady = false;
         }
 
-        private static void LoadMusicBundle(MapInfo map, string path)
+        if (_playersReady)
         {
-            Il2CppAssetBundle bundle = Il2CppAssetBundleManager.LoadFromFile(path);
-            if (bundle == null)
-            {
-                MelonLogger.Warning("CustomMaps: Cannot load music bundle for " + map.Map.mapName);
-                return;
-            }
-
-            try
-            {
-                map.Ambient = bundle.Load<AudioClip>("ambient");
-
-                for (int index = 0; index < (map.Waves?.Count ?? 0); index++)
-                {
-                    map.Waves[index].WaveInfo.Music = bundle.Load<AudioClip>("wave" + (index + 1));
-                }
-            }
-            finally
-            {
-                bundle.Unload(false);
-            }
+            return true;
         }
 
-        private static IEnumerator LoadMusicFolder(MapInfo map, string path)
+        var scenes = Il2CppFishNet.InstanceFinder.SceneManager;
+        if (scenes && scenes.IteratingQueue || GameObject.FindGameObjectsWithTag("team1").Length == 0)
         {
-            yield return LoadClip(Path.Combine(path, "ambient.mp3"), clip => map.Ambient = clip);
+            return false;
+        }
+
+        _playersReady = true;
+        return true;
+    }
+
+    internal static IEnumerable<T> Components<T>(Scene scene) where T : Component
+    {
+        if (!scene.IsValid() || !scene.isLoaded)
+        {
+            return Array.Empty<T>();
+        }
+
+        return scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<T>(true));
+    }
+
+    internal static IEnumerator LoadMusic(MapInfo map)
+    {
+        string path = Path.Combine(map.AssetsPath, "music");
+        if (File.Exists(path))
+        {
+            LoadMusicBundle(map, path);
+        }
+        else if (Directory.Exists(path))
+        {
+            yield return LoadMusicFolder(map, path);
+        }
+    }
+
+    private static void LoadMusicBundle(MapInfo map, string path)
+    {
+        Il2CppAssetBundle bundle = Il2CppAssetBundleManager.LoadFromFile(path);
+        if (bundle == null)
+        {
+            MelonLogger.Warning("CustomMaps: Cannot load music bundle for " + map.Map.mapName);
+            return;
+        }
+
+        try
+        {
+            map.Ambient = bundle.Load<AudioClip>("ambient");
 
             for (int index = 0; index < (map.Waves?.Count ?? 0); index++)
             {
-                CustomWave wave = map.Waves[index];
-                yield return LoadClip(Path.Combine(path, "wave" + (index + 1) + ".mp3"), clip => wave.WaveInfo.Music = clip);
+                map.Waves[index].WaveInfo.Music = bundle.Load<AudioClip>("wave" + (index + 1));
             }
         }
-
-        private static IEnumerator LoadClip(string path, Action<AudioClip> ready)
+        finally
         {
-            if (!File.Exists(path)) yield break;
+            bundle.Unload(false);
+        }
+    }
 
-            WWW request = new(new Uri(Path.GetFullPath(path)).AbsoluteUri);
-            try
-            {
-                yield return request;
+    private static IEnumerator LoadMusicFolder(MapInfo map, string path)
+    {
+        yield return LoadClip(Path.Combine(path, "ambient.mp3"), clip => map.Ambient = clip);
 
-                if (string.IsNullOrEmpty(request.error))
-                {
-                    ready(request.GetAudioClip());
-                }
-                else
-                {
-                    MelonLogger.Warning("CustomMaps: Cannot load music: " + request.error);
-                }
-            }
-            finally
-            {
-                request.Dispose();
-            }
+        for (int index = 0; index < (map.Waves?.Count ?? 0); index++)
+        {
+            CustomWave wave = map.Waves[index];
+            yield return LoadClip(Path.Combine(path, "wave"
+                + (index + 1)
+                + ".mp3"), clip => wave.WaveInfo.Music = clip);
+        }
+    }
+
+    private static IEnumerator LoadClip(string path, Action<AudioClip> ready)
+    {
+        if (!File.Exists(path))
+        {
+            yield break;
         }
 
-        internal static void ApplyMusic(RoomMultiplayerMenu room)
+        WWW request = new(new Uri(Path.GetFullPath(path)).AbsoluteUri);
+        try
         {
-            if (!Core.IsCustomMap || Core.CurrentMap == null || !room) return;
+            yield return request;
 
-            AudioSource source = room.GetComponent<AudioSource>();
-            if (source && Core.CurrentMap.Ambient && source.clip != Core.CurrentMap.Ambient)
+            if (string.IsNullOrEmpty(request.error))
             {
-                source.clip = Core.CurrentMap.Ambient;
-                source.Play();
-            }
-
-            foreach (SurvivalMechanics mechanics in room.GetComponentsInChildren<SurvivalMechanics>(true))
-            {
-                if (Core.CurrentMap.Waves == null || mechanics.LKKBNLDMNDL == null) continue;
-
-                for (int index = 0; index < Math.Min(Core.CurrentMap.Waves.Count, mechanics.LKKBNLDMNDL.Count); index++)
-                {
-                    AudioClip music = Core.CurrentMap.Waves[index].WaveInfo.Music;
-                    if (music)
-                    {
-                        mechanics.LKKBNLDMNDL[index].music = music;
-                    }
-                }
-            }
-        }
-
-        internal static void ApplyWaves(SurvivalMechanics mechanics)
-        {
-            if (!Core.IsCustomMap || Core.CurrentMap == null || !mechanics || mechanics.LKKBNLDMNDL == null) return;
-
-            MapInfo map = Core.CurrentMap;
-            mechanics.GFHEICDOFEP = map.IsOutside;
-
-            if (map.Waves is { Count: > 0 })
-            {
-                ReplaceWaves(mechanics, map);
+                ready(request.GetAudioClip());
             }
             else
             {
-                UseMapMonster(mechanics, map.Monsters[2]);
-            }
-
-            ApplyWaveLimit(mechanics);
-        }
-
-        private static void ReplaceWaves(SurvivalMechanics mechanics, MapInfo map)
-        {
-            mechanics.LKKBNLDMNDL.Clear();
-
-            foreach (CustomWave wave in map.Waves)
-            {
-                SurvivalMechanics.specialNPC[] special = (wave.WaveInfo.NPCs ?? Array.Empty<CustomWave.SpecialNPC>()).Select(npc =>
-                    new SurvivalMechanics.specialNPC { npcName = npc.NPCName, spawnChance = npc.SpawnChance, isBoss = npc.IsBoss }).ToArray();
-
-                mechanics.LKKBNLDMNDL.Add(new SurvivalMechanics.waveInfo
-                {
-                    defaultNPC = wave.WaveInfo.DefaultNPC,
-                    totalCount = wave.WaveInfo.TotalCount,
-                    music = wave.WaveInfo.Music ? wave.WaveInfo.Music : map.Ambient,
-                    NPC = new Il2CppReferenceArray<SurvivalMechanics.specialNPC>(special)
-                });
+                MelonLogger.Warning("CustomMaps: Cannot load music: " + request.error);
             }
         }
-
-        private static void UseMapMonster(SurvivalMechanics mechanics, string monster)
+        finally
         {
-            foreach (SurvivalMechanics.waveInfo wave in mechanics.LKKBNLDMNDL)
+            request.Dispose();
+        }
+    }
+
+    internal static void ApplyMusic(RoomMultiplayerMenu room)
+    {
+        if (!Core.IsCustomMap || Core.CurrentMap == null || !room)
+        {
+            return;
+        }
+
+        AudioSource source = room.GetComponent<AudioSource>();
+        if (source && Core.CurrentMap.Ambient && source.clip != Core.CurrentMap.Ambient)
+        {
+            source.clip = Core.CurrentMap.Ambient;
+            source.Play();
+        }
+
+        foreach (SurvivalMechanics mechanics in room.GetComponentsInChildren<SurvivalMechanics>(true))
+        {
+            if (Core.CurrentMap.Waves == null || mechanics.BFBMOENLOJP == null)
             {
-                if (wave != null)
+                continue;
+            }
+
+            for (int index = 0; index < Math.Min(Core.CurrentMap.Waves.Count, mechanics.BFBMOENLOJP.Count); index++)
+            {
+                AudioClip music = Core.CurrentMap.Waves[index].WaveInfo.Music;
+                if (music)
                 {
-                    wave.defaultNPC = monster;
+                    mechanics.BFBMOENLOJP[index].music = music;
                 }
             }
+        }
+    }
 
-            if (mechanics.FNKMHJJNLJF != null)
+    internal static void ApplyWaves(SurvivalMechanics mechanics)
+    {
+        if (!Core.IsCustomMap || Core.CurrentMap == null || !mechanics || mechanics.BFBMOENLOJP == null)
+        {
+            return;
+        }
+
+        MapInfo map = Core.CurrentMap;
+        mechanics.NDMLEJBFBBP = map.IsOutside;
+
+        if (map.Waves is { Count: > 0 })
+        {
+            ReplaceWaves(mechanics, map);
+        }
+        else
+        {
+            UseMapMonster(mechanics, map.Monsters[2]);
+        }
+
+        ApplyWaveLimit(mechanics);
+    }
+
+    private static void ReplaceWaves(SurvivalMechanics mechanics, MapInfo map)
+    {
+        mechanics.BFBMOENLOJP.Clear();
+
+        foreach (CustomWave wave in map.Waves)
+        {
+            CustomWave.SpecialNPC[] npcs = wave.WaveInfo.NPCs ?? Array.Empty<CustomWave.SpecialNPC>();
+            SurvivalMechanics.specialNPC[] special = npcs
+                .Select(npc => new SurvivalMechanics.specialNPC
+                {
+                    npcName = npc.NPCName,
+                    spawnChance = npc.SpawnChance,
+                    isBoss = npc.IsBoss
+                })
+                .ToArray();
+
+            mechanics.BFBMOENLOJP.Add(new SurvivalMechanics.waveInfo
             {
-                mechanics.FNKMHJJNLJF.defaultNPC = monster;
+                defaultNPC = wave.WaveInfo.DefaultNPC,
+                totalCount = wave.WaveInfo.TotalCount,
+                music = wave.WaveInfo.Music ? wave.WaveInfo.Music : map.Ambient,
+                NPC = new Il2CppReferenceArray<SurvivalMechanics.specialNPC>(special)
+            });
+        }
+    }
+
+    private static void UseMapMonster(SurvivalMechanics mechanics, string monster)
+    {
+        foreach (SurvivalMechanics.waveInfo wave in mechanics.BFBMOENLOJP)
+        {
+            if (wave != null)
+            {
+                wave.defaultNPC = monster;
             }
         }
 
-        internal static void ApplyWaveLimit(SurvivalMechanics mechanics)
+        if (mechanics.EEEABNCOFBD != null)
         {
-            if (!Core.IsCustomMap || Core.CurrentMap?.Waves is not { Count: > 0 } waves || !mechanics) return;
+            mechanics.EEEABNCOFBD.defaultNPC = monster;
+        }
+    }
 
-            int wave = Math.Clamp(mechanics.PKONLONPGNP, 0, waves.Count - 1);
-            mechanics.POJLLLGLPKL = waves[wave].MaxNPC;
+    internal static void ApplyWaveLimit(SurvivalMechanics mechanics)
+    {
+        if (!Core.IsCustomMap || Core.CurrentMap?.Waves is not { Count: > 0 } waves || !mechanics)
+        {
+            return;
         }
 
-        internal static void RouteAudio(Scene scene)
+        int wave = Math.Clamp(mechanics.NAGMIAMFFDF, 0, waves.Count - 1);
+        mechanics.PPMDDEMKAOP = waves[wave].MaxNPC;
+    }
+
+    internal static void RouteAudio(Scene scene)
+    {
+        AudioMixerManager manager = UnityEngine.Object.FindObjectOfType<AudioMixerManager>();
+        if (!manager || !manager.LDKFGMLKMCI)
         {
-            AudioMixerManager manager = UnityEngine.Object.FindObjectOfType<AudioMixerManager>();
-            if (!manager || !manager.EEJANKGKOBO) return;
+            return;
+        }
 
-            AudioMixerGroup[] groups = Resources.FindObjectsOfTypeAll<AudioMixerGroup>().Where(group => group && group.audioMixer == manager.EEJANKGKOBO).ToArray();
-            var music = groups.FirstOrDefault(group => group.name.Equals("Music", StringComparison.OrdinalIgnoreCase));
-            var effects = groups.FirstOrDefault(group => group.name.Equals("SFX", StringComparison.OrdinalIgnoreCase));
+        AudioMixerGroup[] groups = Resources.FindObjectsOfTypeAll<AudioMixerGroup>().Where(group => group
+            && group.audioMixer == manager.LDKFGMLKMCI).ToArray();
+        var music = groups.FirstOrDefault(group => group.name.Equals("Music", StringComparison.OrdinalIgnoreCase));
+        var effects = groups.FirstOrDefault(group => group.name.Equals("SFX", StringComparison.OrdinalIgnoreCase));
 
-            foreach (AudioSource source in Components<AudioSource>(scene))
+        foreach (AudioSource source in Components<AudioSource>(scene))
+        {
+            if (source.outputAudioMixerGroup || !source.clip)
             {
-                if (source.outputAudioMixerGroup || !source.clip) continue;
+                continue;
+            }
 
-                var group = source.clip.length >= 30f ? music : effects;
-                if (group)
-                {
-                    source.outputAudioMixerGroup = group;
-                }
+            var group = source.clip.length >= 30f ? music : effects;
+            if (group)
+            {
+                source.outputAudioMixerGroup = group;
             }
         }
     }
